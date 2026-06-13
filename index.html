@@ -306,159 +306,315 @@ var POOLS = {
 var SHAPE_GLYPHS = ['●','▲','■'];
 var SHAPE_COLORS = ['#C26D52','#4E8D87','#D9A441'];
 
-function tokenDistractors(rng, pool, correct, n){
-  var cands = pool.filter(function(t){ return tokKey(t) !== tokKey(correct); });
+function numTok(v){ return {text:String(v), color:INK, num:v}; }
+
+function tokenDistractors(rng, pool, excludeKeys, n){
+  var ex = {}; excludeKeys.forEach(function(k){ ex[k]=1; });
+  var cands = pool.filter(function(t){ return !ex[tokKey(t)]; });
   return pickN(rng, cands, n);
 }
-
-/* --- 序列規律 --- */
-function genSequence(rng, elemType, diff){
-  if(elemType === 'num' && diff !== 'easy' && rng() < 0.6){
-    return genArithSeq(rng, diff);
+function numberDistractors(rng, correct, n, prefer){
+  var seen = {}, out = []; seen[correct] = 1;
+  (prefer||[]).forEach(function(v){ if(v>0 && !seen[v]){ seen[v]=1; out.push(numTok(v)); } });
+  var offs = shuffle(rng,[-3,-2,-1,1,2,3,4,5,-4,-5]);
+  for(var i=0;i<offs.length && out.length<n;i++){
+    var v = correct + offs[i];
+    if(v>0 && !seen[v]){ seen[v]=1; out.push(numTok(v)); }
   }
-  var pool = POOLS[elemType];
-  var patterns = {
-    easy:   [[0,1],[0,0,1,1]],
-    medium: [[0,1,2],[0,1,1],[0,0,1]],
-    hard:   [[0,1,2,3],[0,1,2,1]]
-  }[diff];
-  var pat = patterns[ri(rng,0,patterns.length-1)];
-  var k = Math.max.apply(null,pat) + 1;
-  var toks = pickN(rng, pool, k);
+  var g = 6;
+  while(out.length<n){ var v2 = correct + g; if(v2>0 && !seen[v2]){ seen[v2]=1; out.push(numTok(v2)); } g++; }
+  return out.slice(0,n);
+}
+function makeOptions(rng, correctTok, distractors){
+  var opts = shuffle(rng, [correctTok].concat(distractors));
+  var ai = opts.findIndex(function(o){ return tokKey(o)===tokKey(correctTok); });
+  return {options:opts, answerIdx:ai};
+}
+/* 從候選規律中挑一條：先嚴格避開「緊鄰的上一條」，再偏好近期窗口外的 */
+function pickRule(rng, candidates, recent){
+  recent = recent || [];
+  var last = recent.length ? recent[recent.length-1] : null;
+  var c = candidates.slice();
+  var noLast = c.filter(function(x){ return x !== last; });
+  if(noLast.length) c = noLast;                       /* 候選>=2 時，杜絕連續同規律 */
+  var fresh = c.filter(function(x){ return recent.indexOf(x) === -1; });
+  if(fresh.length) c = fresh;
+  return shuffle(rng, c)[0];
+}
+
+/* ============================================================
+ * 序列規律：多種規律家族
+ * ============================================================ */
+function seqRuleList(elem, diff){
+  var isNum = (elem === 'num');
+  if(diff === 'easy')
+    return isNum ? ['arith','cyc2','dbl'] : ['cyc2','dbl','altpair'];
+  if(diff === 'medium')
+    return isNum ? ['arith','interleave','cyc3','dbl3','mirror'] : ['cyc3','dbl3','mirror','altpair'];
+  return isNum ? ['geo','growdiff','interleave','arith','cyc4','mirror'] : ['cyc4','mirror','dbl3','cyc3'];
+}
+function genSequence(rng, elem, diff, recent){
+  var pool = POOLS[elem];
+  var rule = pickRule(rng, seqRuleList(elem, diff), recent);
   var total = (diff === 'hard') ? 8 : 7;
-  var items = [];
-  for(var i=0;i<total;i++) items.push(toks[pat[i % pat.length]]);
-  var blankIdx = (diff === 'hard') ? ri(rng, 2, total-2) : total-1;
-  var correct = items[blankIdx];
-  var ds = tokenDistractors(rng, pool, correct, 3);
-  var options = shuffle(rng, [correct].concat(ds));
-  var answerIdx = options.findIndex(function(o){ return tokKey(o)===tokKey(correct); });
-  return {type:'seq', items:items, blankIdx:blankIdx, options:options, answerIdx:answerIdx};
-}
-function genArithSeq(rng, diff){
-  var start, step;
-  if(diff === 'medium'){ start = ri(rng,1,5); step = ri(rng,1,2); }
-  else {
-    if(rng() < 0.5){ start = ri(rng,1,3); step = 3; }
-    else { start = ri(rng,15,19); step = -2; }
+  var items, blankIdx, correct;
+
+  function tokenCycle(p){
+    var toks = pickN(rng, pool, p);
+    items = []; for(var i=0;i<total;i++) items.push(toks[i % p]);
   }
-  var total = 7, items = [];
-  for(var i=0;i<total;i++){
-    var v = start + step*i;
-    items.push({text:String(v), color:INK, num:v});
+  function doubled(p){ /* AABB / AABBCC */
+    var toks = pickN(rng, pool, p);
+    items = []; for(var i=0;i<total;i++) items.push(toks[Math.floor(i/2) % p]);
   }
-  var blankIdx = (diff === 'hard') ? ri(rng,2,total-2) : total-1;
-  var correct = items[blankIdx];
-  var offs = shuffle(rng, [-3,-2,-1,1,2,3]);
-  var ds = [], used = {}; used[correct.num] = true;
-  for(var j=0;j<offs.length && ds.length<3;j++){
-    var dv = correct.num + offs[j];
-    if(dv > 0 && !used[dv]){ used[dv]=true; ds.push({text:String(dv), color:INK, num:dv}); }
+  function altpair(){ /* ABBA ABBA (週期4，兩元素) */
+    var t = pickN(rng, pool, 2), pat = [0,1,1,0];
+    items = []; for(var i=0;i<total;i++) items.push(t[pat[i % 4]]);
   }
-  var options = shuffle(rng, [correct].concat(ds));
-  var answerIdx = options.findIndex(function(o){ return o.num === correct.num; });
-  return {type:'seq', items:items, blankIdx:blankIdx, options:options, answerIdx:answerIdx};
+  function mirror(){ /* 回文：t0 t1 t2 t3 t2 t1 t0 */
+    var k = 4, t = pickN(rng, pool, k), pat = [0,1,2,3,2,1,0];
+    total = 7; items = pat.map(function(x){ return t[x]; });
+  }
+
+  if(rule === 'cyc2') tokenCycle(2);
+  else if(rule === 'cyc3') tokenCycle(3);
+  else if(rule === 'cyc4') tokenCycle(4);
+  else if(rule === 'dbl') doubled(2);
+  else if(rule === 'dbl3') doubled(3);
+  else if(rule === 'altpair') altpair();
+  else if(rule === 'mirror') mirror();
+  else if(rule === 'arith'){
+    var start = ri(rng,1,6), step = (diff==='hard' && rng()<0.45) ? -ri(rng,1,3) : ri(rng,1,3);
+    if(step < 0) start = ri(rng,16,22);
+    items = []; for(var i=0;i<total;i++) items.push(numTok(start + step*i));
+  }
+  else if(rule === 'geo'){
+    total = 6; var s = (rng()<0.5)?1:2;
+    items = []; var v = s; for(var i=0;i<total;i++){ items.push(numTok(v)); v *= 2; }
+  }
+  else if(rule === 'interleave'){
+    var a = ri(rng,1,4), sa = ri(rng,1,2), b = ri(rng,9,12), sb = 2;
+    items = []; var ca=a, cb=b;
+    for(var i=0;i<total;i++){ if(i%2===0){ items.push(numTok(ca)); ca+=sa; } else { items.push(numTok(cb)); cb+=sb; } }
+  }
+  else if(rule === 'growdiff'){
+    var s2 = ri(rng,1,3), d = ri(rng,1,2);
+    items = []; var cur = s2;
+    for(var i=0;i<total;i++){ items.push(numTok(cur)); cur += (d + i); }
+  }
+
+  /* 選空格位置 */
+  if(rule === 'mirror'){
+    blankIdx = [1,2,4,5][ri(rng,0,3)];                 /* 鏡像對應項可見 */
+  } else if(rule === 'growdiff' || rule === 'geo'){
+    blankIdx = ri(rng, 2, total-2);                    /* 需兩側才能推 */
+  } else if(diff === 'hard'){
+    blankIdx = ri(rng, 1, total-2);
+  } else {
+    blankIdx = total-1;
+  }
+  correct = items[blankIdx];
+
+  /* 選項 */
+  var o;
+  if(correct.num !== undefined){
+    var prefer = [correct.num + (items[1].num - items[0].num)];
+    o = makeOptions(rng, correct, numberDistractors(rng, correct.num, 3, prefer));
+  } else {
+    o = makeOptions(rng, correct, tokenDistractors(rng, pool, [tokKey(correct)], 3));
+  }
+  return {type:'seq', rule:rule, items:items, blankIdx:blankIdx, options:o.options, answerIdx:o.answerIdx};
 }
 
-/* --- 3×3 矩陣推理 --- */
-function genMatrix(rng, elemType, diff){
-  if(diff === 'hard' && elemType === 'shape'){ return genMatrix2Attr(rng); }
-  var pool = POOLS[elemType];
-  var picked = pickN(rng, pool, 4);
-  var toks = picked.slice(0,3), extra = picked[3];
-  var grid = new Array(9);
-  var r, c;
-  if(diff === 'easy'){
-    var perm = shuffle(rng,[0,1,2]);
-    var byRow = rng() < 0.5;
-    for(r=0;r<3;r++) for(c=0;c<3;c++)
-      grid[r*3+c] = toks[ byRow ? perm[r] : perm[c] ];
-  } else {
-    var base = shuffle(rng,[0,1,2]);
-    for(r=0;r<3;r++) for(c=0;c<3;c++)
-      grid[r*3+c] = toks[ base[(r+c) % 3] ];
-    if(diff === 'hard'){
-      var rp = shuffle(rng,[0,1,2]), cp = shuffle(rng,[0,1,2]);
-      var g2 = new Array(9);
-      for(r=0;r<3;r++) for(c=0;c<3;c++) g2[r*3+c] = grid[rp[r]*3 + cp[c]];
-      grid = g2;
-    }
+/* ============================================================
+ * 矩陣推理：多種規律家族
+ * ============================================================ */
+function matrixRuleList(elem, diff){
+  var isNum = (elem === 'num'), isShape = (elem === 'shape');
+  if(diff === 'easy') return ['rowConst','colConst'];
+  if(diff === 'medium'){
+    var m = ['latinL','latinR','move'];
+    if(isNum) m.push('arithGrid');
+    return m;
   }
+  if(isNum) return ['arithGrid','latinPerm','move'];
+  var h = ['latinPerm','move'];
+  if(isShape) h.push('twoAttr');
+  return h;
+}
+function matrixTokenOptions(rng, pool, grid, correct){
+  var seen = {}; seen[tokKey(correct)] = 1;
+  var inGrid = [];
+  grid.forEach(function(t){ if(!seen[tokKey(t)]){ seen[tokKey(t)]=1; inGrid.push(t); } });
+  var distract = inGrid.slice(0,2);
+  if(distract.length < 3){
+    var ex = [tokKey(correct)].concat(distract.map(tokKey));
+    distract = distract.concat(tokenDistractors(rng, pool, ex, 3 - distract.length));
+  }
+  return makeOptions(rng, correct, distract.slice(0,3));
+}
+function genMatrix(rng, elem, diff, recent){
+  var pool = POOLS[elem];
+  var rule = pickRule(rng, matrixRuleList(elem, diff), recent);
+  var grid = new Array(9), r, c, o;
+
+  if(rule === 'rowConst'){
+    var t = pickN(rng, pool, 3);
+    for(r=0;r<3;r++) for(c=0;c<3;c++) grid[r*3+c] = t[r];
+  } else if(rule === 'colConst'){
+    var t2 = pickN(rng, pool, 3);
+    for(r=0;r<3;r++) for(c=0;c<3;c++) grid[r*3+c] = t2[c];
+  } else if(rule === 'latinL'){
+    var b = pickN(rng, pool, 3);
+    for(r=0;r<3;r++) for(c=0;c<3;c++) grid[r*3+c] = b[(c + r) % 3];
+  } else if(rule === 'latinR'){
+    var b2 = pickN(rng, pool, 3);
+    for(r=0;r<3;r++) for(c=0;c<3;c++) grid[r*3+c] = b2[(c - r + 3) % 3];
+  } else if(rule === 'latinPerm'){
+    var b3 = pickN(rng, pool, 3), tmp = new Array(9);
+    for(r=0;r<3;r++) for(c=0;c<3;c++) tmp[r*3+c] = b3[(c + r) % 3];
+    var rp = shuffle(rng,[0,1,2]), cp = shuffle(rng,[0,1,2]);
+    for(r=0;r<3;r++) for(c=0;c<3;c++) grid[r*3+c] = tmp[rp[r]*3 + cp[c]];
+  } else if(rule === 'move'){
+    var two = pickN(rng, pool, 2), active = two[0], bg = two[1];
+    var perm = shuffle(rng,[0,1,2]);                   /* 每列 active 出現的欄（每欄也僅一次） */
+    for(r=0;r<3;r++) for(c=0;c<3;c++) grid[r*3+c] = (c === perm[r]) ? active : bg;
+  } else if(rule === 'twoAttr'){
+    var gp = shuffle(rng, SHAPE_GLYPHS), cp2 = shuffle(rng, SHAPE_COLORS);
+    for(r=0;r<3;r++) for(c=0;c<3;c++) grid[r*3+c] = {text:gp[c], color:cp2[r]};
+  } else if(rule === 'arithGrid'){
+    var s = ri(rng,1,4), dr = ri(rng,1,3), dc = ri(rng,1,3);
+    for(r=0;r<3;r++) for(c=0;c<3;c++) grid[r*3+c] = numTok(s + dr*r + dc*c);
+  }
+
   var blankIdx = (diff === 'hard') ? ri(rng,0,8) : 8;
   var correct = grid[blankIdx];
-  var others = toks.filter(function(t){ return tokKey(t)!==tokKey(correct); });
-  var options = shuffle(rng, [correct, others[0], others[1], extra]);
-  var answerIdx = options.findIndex(function(o){ return tokKey(o)===tokKey(correct); });
-  return {type:'matrix', grid:grid, blankIdx:blankIdx, options:options, answerIdx:answerIdx, diff:diff};
-}
-function genMatrix2Attr(rng){
-  var gp = shuffle(rng, SHAPE_GLYPHS);
-  var cp = shuffle(rng, SHAPE_COLORS);
-  var grid = new Array(9);
-  for(var r=0;r<3;r++) for(var c=0;c<3;c++)
-    grid[r*3+c] = {text:gp[c], color:cp[r]};
-  var blankIdx = ri(rng,0,8);
-  var br = Math.floor(blankIdx/3), bc = blankIdx%3;
-  var correct = grid[blankIdx];
-  var og = gp.filter(function(g,i){ return i!==bc; });
-  var oc = cp.filter(function(x,i){ return i!==br; });
-  var d1 = {text:gp[bc], color:oc[ri(rng,0,1)]};
-  var d2 = {text:og[ri(rng,0,1)], color:cp[br]};
-  var d3 = {text:og[ri(rng,0,1)], color:oc[ri(rng,0,1)]};
-  var options = shuffle(rng, [correct,d1,d2,d3]);
-  var answerIdx = options.findIndex(function(o){ return tokKey(o)===tokKey(correct); });
-  return {type:'matrix', grid:grid, blankIdx:blankIdx, options:options, answerIdx:answerIdx, diff:'hard'};
-}
 
-/* --- 找出不符規律 --- */
-function genOdd(rng, elemType, diff){
-  var pool = POOLS[elemType];
-  var items, answerIdx, meta;
-  if(diff === 'easy'){
-    var two = pickN(rng, pool, 2);
-    items = [];
-    for(var i=0;i<5;i++) items.push(two[0]);
-    answerIdx = ri(rng,0,4);
-    items[answerIdx] = two[1];
-    meta = {mode:'same', base:tokKey(two[0])};
+  if(rule === 'arithGrid'){
+    o = makeOptions(rng, correct, numberDistractors(rng, correct.num, 3));
+  } else if(rule === 'move'){
+    /* active / bg 兩者中非 correct 的那個 + 池外干擾，補滿 3 個 */
+    var pairKeys = {}; grid.forEach(function(t){ pairKeys[tokKey(t)] = t; });
+    var others = Object.keys(pairKeys).map(function(k){ return pairKeys[k]; })
+                  .filter(function(t){ return tokKey(t)!==tokKey(correct); });
+    var ex = [tokKey(correct)].concat(others.map(tokKey));
+    var fill = tokenDistractors(rng, pool, ex, 3 - others.length);
+    o = makeOptions(rng, correct, others.concat(fill).slice(0,3));
+  } else if(rule === 'twoAttr'){
+    var br = Math.floor(blankIdx/3), bc = blankIdx%3;
+    var gp2 = SHAPE_GLYPHS, cp3 = SHAPE_COLORS;
+    var og = gp2.filter(function(g){ return g !== correct.text; });
+    var oc = cp3.filter(function(x){ return x !== correct.color; });
+    var d1 = {text:correct.text, color:oc[ri(rng,0,oc.length-1)]};
+    var d2 = {text:og[ri(rng,0,og.length-1)], color:correct.color};
+    var d3 = {text:og[ri(rng,0,og.length-1)], color:oc[ri(rng,0,oc.length-1)]};
+    o = makeOptions(rng, correct, [d1,d2,d3]);
   } else {
-    var p = (diff === 'medium') ? 2 : 3;
-    var n = (diff === 'medium') ? 6 : 9;
-    var need = (diff === 'medium') ? 3 : 3;
-    var toks = pickN(rng, pool, p + (diff==='medium'?1:0));
-    items = [];
-    for(var j=0;j<n;j++) items.push(toks[j % p]);
-    answerIdx = ri(rng,1,n-2);
-    var wrong;
-    if(diff === 'medium'){
-      wrong = toks[p]; /* 圈外第三個元素 */
-    } else {
-      var slot = answerIdx % p;
-      var altSlots = [];
-      for(var s=0;s<p;s++) if(s!==slot) altSlots.push(s);
-      wrong = toks[ altSlots[ri(rng,0,altSlots.length-1)] ];
-    }
-    items[answerIdx] = wrong;
-    meta = {mode:'cycle', p:p, cycle:toks.slice(0,p).map(tokKey)};
+    o = matrixTokenOptions(rng, pool, grid, correct);
   }
-  return {type:'odd', items:items, answerIdx:answerIdx, meta:meta};
+  return {type:'matrix', rule:rule, grid:grid, blankIdx:blankIdx, options:o.options, answerIdx:o.answerIdx, diff:diff};
 }
 
-/* --- 整組產生 --- */
+/* ============================================================
+ * 找出不符規律：多種規律家族
+ * ============================================================ */
+function oddRuleList(elem, diff){
+  var isNum = (elem === 'num');
+  if(diff === 'easy') return ['same','cyc2'];
+  if(diff === 'medium'){
+    var m = ['cyc2','pairs'];
+    if(isNum) m = m.concat(['arith','parity']);
+    return m;
+  }
+  var h = ['cyc3','pairs3','cyc2'];
+  if(isNum) h = h.concat(['arith','parity','multiple']);
+  return h;
+}
+function genOdd(rng, elem, diff, recent){
+  var pool = POOLS[elem];
+  var rule = pickRule(rng, oddRuleList(elem, diff), recent);
+  var items, answerIdx, meta, n;
+
+  function buildExpected(expTok){
+    n = expTok.length;
+    answerIdx = ri(rng, 1, n-2);
+    items = expTok.slice();
+    /* 找一個與該位置不同的闖入者 */
+    var intruder;
+    var distinctTok = pool.filter(function(t){ return tokKey(t) !== tokKey(expTok[answerIdx]); });
+    intruder = distinctTok[ri(rng, 0, distinctTok.length-1)];
+    items[answerIdx] = intruder;
+    meta = {expected: expTok.map(tokKey)};
+  }
+
+  if(rule === 'same'){
+    var two = pickN(rng, pool, 2);
+    n = 5; items = []; for(var i=0;i<n;i++) items.push(two[0]);
+    answerIdx = ri(rng,0,n-1); items[answerIdx] = two[1];
+    meta = {expected: items.map(function(_,k){ return tokKey(two[0]); })};
+  } else if(rule === 'cyc2'){
+    var t = pickN(rng, pool, 2);
+    buildExpected([0,1,0,1,0,1].map(function(x){ return t[x]; }));
+  } else if(rule === 'cyc3'){
+    var t3 = pickN(rng, pool, 3);
+    buildExpected([0,1,2,0,1,2,0,1,2].map(function(x){ return t3[x]; }));
+  } else if(rule === 'pairs'){
+    var p2 = pickN(rng, pool, 2);
+    buildExpected([0,0,1,1,0,0].map(function(x){ return p2[x]; }));
+  } else if(rule === 'pairs3'){
+    var p3 = pickN(rng, pool, 3);
+    buildExpected([0,0,1,1,2,2].map(function(x){ return p3[x]; }));
+  } else if(rule === 'arith'){
+    var start = ri(rng,2,6), step = ri(rng,2,3);
+    n = 6; var exp = []; for(var i=0;i<n;i++) exp.push(numTok(start + step*i));
+    answerIdx = ri(rng,1,n-2);
+    items = exp.slice();
+    var delta = (rng()<0.5? 1 : -1) * ri(rng,1,2);
+    var wrongV = exp[answerIdx].num + delta; if(wrongV <= 0) wrongV = exp[answerIdx].num + 1;
+    items[answerIdx] = numTok(wrongV);
+    meta = {expected: exp.map(tokKey)};
+  } else if(rule === 'parity'){
+    var wantEven = rng() < 0.5;
+    var poolN = []; for(var v=1; v<=24; v++) if((v%2===0)===wantEven) poolN.push(v);
+    var chosen = pickN(rng, poolN.map(numTok), 6);
+    n = 6; items = chosen.slice();
+    answerIdx = ri(rng,1,n-2);
+    var oddCands = []; for(var v2=1; v2<=24; v2++) if((v2%2===0)!==wantEven) oddCands.push(v2);
+    items[answerIdx] = numTok(pickN(rng, oddCands, 1)[0]);
+    meta = {mode:'parity', even: wantEven};
+  } else if(rule === 'multiple'){
+    var k = 3;
+    var multiples = []; for(var v3=k; v3<=24; v3+=k) multiples.push(v3);
+    var chosen2 = pickN(rng, multiples.map(numTok), 6);
+    n = 6; items = chosen2.slice();
+    answerIdx = ri(rng,1,n-2);
+    var nonM = []; for(var v4=1; v4<=24; v4++) if(v4%k!==0) nonM.push(v4);
+    items[answerIdx] = numTok(pickN(rng, nonM, 1)[0]);
+    meta = {mode:'multiple', k:k};
+  }
+  return {type:'odd', rule:rule, items:items, answerIdx:answerIdx, meta:meta};
+}
+
+/* ============================================================
+ * 整組產生：連續題目避免重複同一規律
+ * ============================================================ */
 var ELEMS = ['num','sym','shape','img'];
 var PTYPES = ['seq','matrix','odd'];
 function generateSet(seedStr, elemType, ptype, diff, count){
   var rng = mulberry32(strToSeed(seedStr + '|' + elemType + '|' + ptype + '|' + diff + '|' + count));
   var qs = [];
+  var recent = {seq:[], matrix:[], odd:[]};
   for(var i=0;i<count;i++){
     var e = (elemType === 'mix') ? ELEMS[ri(rng,0,3)] : elemType;
     var t = (ptype === 'mix') ? PTYPES[ri(rng,0,2)] : ptype;
     var q;
-    if(t === 'seq') q = genSequence(rng, e, diff);
-    else if(t === 'matrix') q = genMatrix(rng, e, diff);
-    else q = genOdd(rng, e, diff);
+    if(t === 'seq') q = genSequence(rng, e, diff, recent.seq);
+    else if(t === 'matrix') q = genMatrix(rng, e, diff, recent.matrix);
+    else q = genOdd(rng, e, diff, recent.odd);
     q.elem = e;
     qs.push(q);
+    recent[t].push(q.rule);
+    if(recent[t].length > 2) recent[t].shift();
   }
   return qs;
 }
